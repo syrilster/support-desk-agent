@@ -7,7 +7,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Awaitable, Callable, Literal
 
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
@@ -22,6 +22,9 @@ DRAFTER_MODEL = os.getenv("DRAFTER_MODEL", "gpt-4o")
 MAX_WORKER_ITERS = int(os.getenv("PIPELINE_MAX_ITER", "3"))
 VERBOSE = os.getenv("PIPELINE_VERBOSE", "0") == "1"
 POL_RE = re.compile(r"POL-\d{3}")
+
+# Progress hook for UIs: called as (stage, "start", "") and (stage, "end", output).
+StageHook = Callable[[str, str, str], Awaitable[None]]
 
 Category = Literal[
     "returns", "refund_timeline", "shipping", "delayed_order", "cancellation",
@@ -332,6 +335,24 @@ async def draft_reply(client: AsyncOpenAI, brief: Brief) -> tuple[Draft, StageUs
 def _skipped(stage: str) -> tuple[WorkerReport, StageUsage]:
     return WorkerReport(summary=f"{stage} skipped by triage."), StageUsage(stage, "-", 0, 0, 0.0)
 
+async def _notify(on_stage: StageHook | None, stage: str, event: str, output: str = "") -> None:
+    # Progress display is best effort: a failing UI hook never breaks the pipeline.
+    if on_stage is None:
+        return
+    try:
+        await on_stage(stage, event, output)
+    except Exception as e:
+        if VERBOSE:
+            print(f"  [{stage}] progress hook failed: {e!r}")
+
+
+async def _staged_worker(on_stage: StageHook | None, stage: str, **kwargs) -> tuple[WorkerReport, StageUsage]:
+    await _notify(on_stage, stage, "start")
+    report, usage = await _worker(stage=stage, **kwargs)
+    await _notify(on_stage, stage, "end", report.summary)
+    return report, usage
+
+
 def _history_block(history: list[str] | None, keep: int = 3) ->str:
     if not history:
         return ""
@@ -348,6 +369,7 @@ async def run_pipeline(
     discovered_tools,
     ticket_id: str,
     history: list[str] | None = None,
+    on_stage: StageHook | None = None,
 ) -> PipelineResult:
     started = time.perf_counter()
 
@@ -358,7 +380,9 @@ async def run_pipeline(
 
     context = _history_block(history)
     triage_input = f"{context}Current message:\n{ticket}" if context else ticket
+    await _notify(on_stage, "triage", "start")
     triage, triage_usage = await triage_ticket(client, triage_input)
+    await _notify(on_stage, "triage", "end", triage.model_dump_json(indent=2))
 
     prompt = (
         f"Ticket:\n{ticket}\n\n"
@@ -374,16 +398,20 @@ async def run_pipeline(
         run_research, run_account = triage.needs_policy, triage.needs_account
 
     (research, research_usage), (account, account_usage) = await asyncio.gather(
-        _worker(client, session, stage="research", system=RESEARCH_SYSTEM,
-                prompt=prompt, tools=research_tools, ticket_id=ticket_id)
+        _staged_worker(on_stage, "research", client=client, session=session,
+                       system=RESEARCH_SYSTEM, prompt=prompt, tools=research_tools,
+                       ticket_id=ticket_id)
         if run_research else asyncio.sleep(0, _skipped("research")),
-        _worker(client, session, stage="account", system=ACCOUNT_SYSTEM,
-                prompt=prompt, tools=account_tools, ticket_id=ticket_id)
+        _staged_worker(on_stage, "account", client=client, session=session,
+                       system=ACCOUNT_SYSTEM, prompt=prompt, tools=account_tools,
+                       ticket_id=ticket_id)
         if run_account else asyncio.sleep(0, _skipped("account")),
     )
 
     brief = assemble_brief(ticket, triage, research, account)
+    await _notify(on_stage, "drafter", "start")
     draft, draft_usage, invalid = await draft_reply(client, brief)
+    await _notify(on_stage, "drafter", "end", ", ".join(draft.citations) or "no citations")
 
     return PipelineResult(
         ticket_id=ticket_id,

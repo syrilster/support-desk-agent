@@ -204,12 +204,28 @@ PYTHONPATH=src python -m support_desk.pipeline_cli
 #   /new   start a fresh conversation (new ticket_id, history cleared)
 #   quit   exit
 
-# Show each worker's tool calls (debug output; not required)
+# Debug output: each worker's tool calls plus the full breakdown below
 PYTHONPATH=src PIPELINE_VERBOSE=1 python -m support_desk.pipeline_cli "..."
 ```
 
-The CLI prints triage, both worker summaries (a skipped worker says so), the brief's
-constraints, the draft, and per-stage tokens/cost/latency.
+By default the CLI prints only the reply (subject, body, and an escalation flag if set).
+With `PIPELINE_VERBOSE=1` it prints triage, both worker summaries (a skipped worker says so),
+the brief's constraints, the draft, and per-stage tokens/cost/latency.
+
+Chat UI (Chainlit), run from the repo root:
+
+```bash
+# Normal: a "Looking into your request" indicator, then only the reply
+PYTHONPATH=src chainlit run src/support_desk/chat_ui.py -w
+
+# Verbose: the same debug detail shown in the chat UI itself
+PYTHONPATH=src PIPELINE_VERBOSE=1 chainlit run src/support_desk/chat_ui.py -w
+```
+
+With `PIPELINE_VERBOSE=1` each reply in the chat UI shows collapsible steps under the indicator:
+the triage result, the policy research and account lookup summaries, the drafter's citations, and
+per-stage token usage and latency, ending with the total time. Open http://localhost:8000 after
+starting either command.
 
 The pipeline is read-only and deliberately minimal: no DB tracing for pipeline stages, no
 `read_doc`, no retries beyond triage. The eval runner (below) exercises the single agent only.
