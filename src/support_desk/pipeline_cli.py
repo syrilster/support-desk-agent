@@ -11,7 +11,14 @@ from mcp.client.stdio import stdio_client
 
 from support_desk.agent_mcp import SERVER
 from support_desk.config import get_async_client
-from support_desk.pipeline import run_pipeline
+from support_desk.pipeline import VERBOSE, run_pipeline
+
+
+def reply_text(result) -> str:
+    # Normal output: just the customer-facing reply. PIPELINE_VERBOSE=1 shows the internals.
+    d = result.draft
+    flag = "\n\n[Escalate to a human]" if d.escalate else ""
+    return f"{d.subject}\n\n{d.body}{flag}"
 
 async def amain() -> None:
     first = " ".join(sys.argv[1:]).strip()
@@ -32,7 +39,7 @@ async def amain() -> None:
                 else:
                     result = await run_pipeline(client, session, ticket, tools, ticket_id, history)
                     print()
-                    print(result.render())
+                    print(result.render() if VERBOSE else reply_text(result))
                     history.append(ticket)
                 if first:          # a ticket passed on the command line runs once, as before
                     return

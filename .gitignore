@@ -22,3 +22,9 @@ logs/
 .vscode/
 .claude/
 .DS_Store
+.docs/agentic-logs/
+
+# Chainlit
+.files/
+.chainlit/translations/*
+!.chainlit/translations/en-US.json
